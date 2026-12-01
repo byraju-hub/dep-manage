@@ -5,18 +5,6 @@ declare(strict_types=1);
 
 const DEFAULT_FONTS = ['title' => 'noto-sans', 'menu' => 'noto-sans', 'body' => 'noto-sans'];
 
-const DEMO_LOGIN = 'demo';
-const DEMO_PASSWORD = '1234';
-
-function demo_account_exists(): bool
-{
-    try {
-        return (bool)val('SELECT 1 FROM ' . t('users') . ' WHERE login_id = ? AND is_demo = 1', [DEMO_LOGIN]);
-    } catch (Throwable $e) {
-        return false; // 업데이트(열 추가)를 아직 적용하지 않은 경우
-    }
-}
-
 function church_json(): array
 {
     $fonts = setting('fonts', DEFAULT_FONTS);
@@ -27,7 +15,7 @@ function church_json(): array
     $logo = setting('logo', null);
     // 교적이 같은 DB 에 있으면 교적의 책임자·문의처를 쓰고, 없으면 여기서 정한 값을 쓴다.
     $cm = cm_privacy_contact();
-    return ['name' => (string)setting('church_name', '교회'), 'fonts' => $out, 'logo' => is_string($logo) ? $logo : null, 'favicon' => is_string($fav = setting('favicon', null)) ? $fav : null, 'openSignup' => (bool)setting('open_signup', false), 'privacyOfficer' => $cm ? $cm['officer'] : (string)setting('privacy_officer', ''), 'privacyContact' => $cm ? $cm['contact'] : (string)setting('privacy_contact', ''), 'privacyFromCm' => $cm !== null, 'cmLogin' => cm_links_table() !== null, 'demoAccount' => demo_account_exists()];
+    return ['name' => (string)setting('church_name', '교회'), 'fonts' => $out, 'logo' => is_string($logo) ? $logo : null, 'favicon' => is_string($fav = setting('favicon', null)) ? $fav : null, 'privacyOfficer' => $cm ? $cm['officer'] : (string)setting('privacy_officer', ''), 'privacyContact' => $cm ? $cm['contact'] : (string)setting('privacy_contact', ''), 'privacyFromCm' => $cm !== null];
 }
 
 // 데이터베이스 구조가 코드보다 낡았으면 needsUpdate. (설정 → 데이터에서 교회 관리자가 업데이트를 적용한다.)
@@ -49,9 +37,6 @@ route('PUT', '/church', function () {
     // 개인정보 처리방침에 보여 줄 관리책임자와 연락처
     if (array_key_exists('privacyOfficer', $b)) set_setting('privacy_officer', in_str($b, 'privacyOfficer', 50, false, '관리책임자'));
     if (array_key_exists('privacyContact', $b)) set_setting('privacy_contact', in_str($b, 'privacyContact', 100, false, '연락처'));
-    if (array_key_exists('openSignup', $b)) {
-        set_setting('open_signup', (bool)$b['openSignup']);
-    }
     if (isset($b['fonts']) && is_array($b['fonts'])) {
         $f = church_json()['fonts'];
         foreach (['title', 'menu', 'body'] as $role) {
@@ -159,27 +144,4 @@ route('DELETE', '/system/sample', function () {
     $deleted = sample_delete(db(), dm_config()['prefix']);
     audit('sample.delete', null, null, json_encode($deleted));
     return $deleted;
-});
-
-// ===== 체험 계정 (교회 관리자가 만들고 지운다) =====
-
-route('POST', '/system/demo-account', function () {
-    require_owner();
-    $hash = password_hash(DEMO_PASSWORD, PASSWORD_DEFAULT);
-    $cur = row('SELECT id, is_demo FROM ' . t('users') . ' WHERE login_id = ?', [DEMO_LOGIN]);
-    if ($cur && (int)$cur['is_demo'] !== 1) json_fail('taken', "'" . DEMO_LOGIN . "' 아이디를 이미 다른 사람이 쓰고 있어요.", 409);
-    if ($cur) {
-        q('UPDATE ' . t('users') . " SET password_hash = ?, status = 'active', is_owner = 1, must_change_password = 0 WHERE id = ?", [$hash, $cur['id']]);
-    } else {
-        q('INSERT INTO ' . t('users') . " (login_id, password_hash, name, is_owner, is_demo, status) VALUES (?, ?, '체험 계정', 1, 1, 'active')", [DEMO_LOGIN, $hash]);
-    }
-    audit('demo.create');
-    return ['loginId' => DEMO_LOGIN];
-});
-
-route('DELETE', '/system/demo-account', function () {
-    require_owner();
-    q('DELETE FROM ' . t('users') . ' WHERE login_id = ? AND is_demo = 1', [DEMO_LOGIN]);
-    audit('demo.delete');
-    return null;
 });

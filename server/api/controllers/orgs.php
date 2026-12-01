@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-// 부서, 사용자(승인·역할), 초대 코드.
+// 부서, 사용자(부서 역할), 초대 링크. 계정·사용 허가·정지·비밀번호는 raju-auth(통합 로그인)가 맡는다.
 
 const GRADE_TONES = ['중1' => 'blue', '중2' => 'green', '중3' => 'orange', '고1' => 'pink', '고2' => 'violet', '고3' => 'teal', '졸업' => 'slate'];
 
@@ -169,45 +169,45 @@ function can_manage_user(array $caller, array $target): bool
     $managed = managed_dept_ids($caller);
     if ($managed === null) return true;
     $theirs = array_keys(memberships((int)$target['id']));
-    // 초대 코드 없이 가입해 아직 어느 부서에도 속하지 않은 승인 대기자는 모든 부서 관리자가 볼 수 있다.
-    if (!$theirs && $target['status'] === 'pending') return true;
+    // 아직 어느 부서에도 속하지 않은 사람(통합 로그인에서 허가를 받고 처음 들어온 사람)은 모든 부서 관리자가 볼 수 있다.
+    if (!$theirs) return true;
     return (bool)array_intersect($managed, $theirs);
 }
 
 route('GET', '/users', function () {
     $caller = require_user_admin();
     $managed = managed_dept_ids($caller);
-    $users = rows('SELECT id, login_id, name, is_owner, status, last_login_at, created_at FROM ' . t('users') . ' ORDER BY (status = \'pending\') DESC, id');
+    // 통합 로그인에서 온 사람만 (연결 전의 옛 줄·체험 계정은 빼고)
+    $users = rows('SELECT * FROM ' . t('users') . ' WHERE account_id IS NOT NULL AND is_demo = 0 ORDER BY id');
     $depts = array_column(rows('SELECT id, name FROM ' . t('departments')), 'name', 'id');
     $out = [];
     foreach ($users as $u) {
+        $acc = ra()->account((int)$u['account_id']);
+        if (!$acc) continue;
+        $owner = $acc['is_manager'];
         $mem = memberships((int)$u['id']);
-        if ($managed !== null && !array_intersect($managed, array_keys($mem)) && (int)$u['id'] !== (int)$caller['id'] && !(!$mem && $u['status'] === 'pending')) continue;
+        $status = !$acc['can_use'] ? 'disabled' : (!$owner && !$mem ? 'pending' : 'active'); // pending: 부서 배정 대기
+        // 부서 관리자는 자기 부서 사람, 부서 배정 대기자, 자기 자신만 본다.
+        if ($managed !== null && (int)$u['id'] !== (int)$caller['id'] && !array_intersect($managed, array_keys($mem)) && !(!$mem && $status === 'pending')) continue;
         $out[] = [
-            'id' => (int)$u['id'], 'loginId' => $u['login_id'], 'name' => $u['name'], 'isOwner' => (int)$u['is_owner'] === 1,
-            'status' => $u['status'], 'lastLoginAt' => $u['last_login_at'], 'createdAt' => $u['created_at'],
+            'id' => (int)$u['id'], 'accountId' => (int)$u['account_id'], 'loginId' => $acc['login_id'], 'name' => $acc['name'], 'isOwner' => $owner,
+            'status' => $status, 'lastLoginAt' => $u['last_login_at'], 'createdAt' => $u['created_at'],
             'memberships' => array_map(fn($id, $m) => ['deptId' => $id, 'deptName' => $depts[$id] ?? '', 'role' => $m['role']], array_keys($mem), $mem),
         ];
     }
+    usort($out, fn($a, $b) => [$a['status'] !== 'pending', $a['id']] <=> [$b['status'] !== 'pending', $b['id']]);
     return $out;
 });
 
+// 부서별 역할만 바꾼다. 이름·정지·비밀번호는 통합 로그인에서.
 route('PATCH', '/users/{id}', function (array $p) {
     $caller = require_user_admin();
-    $target = row('SELECT * FROM ' . t('users') . ' WHERE id = ?', [(int)$p['id']]);
+    $target = row('SELECT * FROM ' . t('users') . ' WHERE id = ? AND account_id IS NOT NULL AND is_demo = 0', [(int)$p['id']]);
     if (!$target || !can_manage_user($caller, $target)) json_fail('not_found', '사용자를 찾을 수 없습니다.', 404);
     if ((int)$target['id'] === (int)$caller['id']) json_fail('forbidden', '내 계정은 여기서 바꿀 수 없습니다.', 403);
     $b = body();
     $managed = managed_dept_ids($caller);
 
-    if (isset($b['status'])) {
-        if (!in_array($b['status'], ['active', 'disabled'], true)) json_fail('invalid', '상태 값이 올바르지 않습니다.', 422);
-        q('UPDATE ' . t('users') . ' SET status = ? WHERE id = ?', [$b['status'], $target['id']]);
-        audit('user.status', 'user', (int)$target['id'], $b['status']);
-    }
-    if (isset($b['name'])) {
-        q('UPDATE ' . t('users') . ' SET name = ? WHERE id = ?', [in_str($b, 'name', 50, true, '이름'), $target['id']]);
-    }
     if (isset($b['memberships']) && is_array($b['memberships'])) {
         foreach ($b['memberships'] as $m) {
             $deptId = (int)($m['deptId'] ?? 0);
@@ -217,6 +217,8 @@ route('PATCH', '/users/{id}', function (array $p) {
             if ($role === null) {
                 q('DELETE FROM ' . t('memberships') . ' WHERE user_id = ? AND department_id = ?', [$target['id'], $deptId]);
             } elseif (in_array($role, ['admin', 'teacher', 'viewer'], true)) {
+                // 부서 관리자는 교회 관리자만 정한다. (이미 부서 관리자인 값을 그대로 보내는 것은 둔다)
+                if ($role === 'admin' && $managed !== null && (memberships((int)$target['id'])[$deptId]['role'] ?? '') !== 'admin') json_fail('forbidden', '부서 관리자 역할은 교회 관리자만 줄 수 있습니다.', 403);
                 q('INSERT INTO ' . t('memberships') . ' (user_id, department_id, role) VALUES (?,?,?) ON DUPLICATE KEY UPDATE role = VALUES(role)', [$target['id'], $deptId, $role]);
             }
         }
@@ -225,31 +227,25 @@ route('PATCH', '/users/{id}', function (array $p) {
     return null;
 });
 
-route('POST', '/users/{id}/reset-password', function (array $p) {
-    $caller = require_user_admin();
-    $target = row('SELECT * FROM ' . t('users') . ' WHERE id = ?', [(int)$p['id']]);
-    if (!$target || !can_manage_user($caller, $target)) json_fail('not_found', '사용자를 찾을 수 없습니다.', 404);
-    $tmp = temp_password();
-    q('UPDATE ' . t('users') . ' SET password_hash = ?, must_change_password = 1 WHERE id = ?', [password_hash($tmp, PASSWORD_DEFAULT), $target['id']]);
-    audit('user.reset', 'user', (int)$target['id']);
-    return ['tempPassword' => $tmp]; // 한 번만 보여준다
-});
+// ===== 초대 링크 (통합 로그인) =====
+// 링크로 가입하거나 수락하면 교인 확인과 부서 관리 사용 허가가 함께 되고, 처음 들어올 때 정한 부서·역할이 적용된다.
+// 부서 관리자는 자기 부서의 교사·열람만, 교회 관리자는 모두 초대할 수 있다.
 
-// ===== 초대 코드 =====
+/** 이 사람이 볼 수 있는 초대만 */
+function visible_invites(array $caller): array
+{
+    $managed = managed_dept_ids($caller);
+    return array_values(array_filter(ra()->invites(), fn($i) => $managed === null || in_array((int)($i['payload']['dept'] ?? 0), $managed, true)));
+}
 
 route('GET', '/invites', function () {
     $caller = require_user_admin();
-    $managed = managed_dept_ids($caller);
-    $sql = 'SELECT i.id, i.code, i.department_id, i.role, i.expires_at, i.max_uses, i.used_count, i.created_at, d.name AS dept FROM ' . t('invites') . ' i LEFT JOIN ' . t('departments') . ' d ON d.id = i.department_id';
-    $params = [];
-    if ($managed !== null) {
-        $sql .= ' WHERE i.department_id IN (' . marks($managed) . ')';
-        $params = $managed;
-    }
-    return array_map(fn($r) => [
-        'id' => (int)$r['id'], 'code' => $r['code'], 'deptId' => $r['department_id'] === null ? null : (int)$r['department_id'], 'deptName' => $r['dept'],
-        'role' => $r['role'], 'expiresAt' => $r['expires_at'], 'maxUses' => (int)$r['max_uses'], 'usedCount' => (int)$r['used_count'],
-    ], rows($sql . ' ORDER BY i.id DESC', $params));
+    $depts = array_column(rows('SELECT id, name FROM ' . t('departments')), 'name', 'id');
+    return array_map(function (array $i) use ($depts) {
+        $dept = (int)($i['payload']['dept'] ?? 0);
+        return ['id' => $i['id'], 'deptId' => $dept ?: null, 'deptName' => $depts[$dept] ?? null, 'role' => (string)($i['payload']['role'] ?? ''),
+            'expiresAt' => $i['expires_at'], 'maxUses' => $i['max_uses'], 'usedCount' => $i['used_count']];
+    }, visible_invites($caller));
 });
 
 route('POST', '/invites', function () {
@@ -257,30 +253,25 @@ route('POST', '/invites', function () {
     $b = body();
     $deptId = in_int($b, 'deptId');
     $managed = managed_dept_ids($caller);
-    if ($deptId === null || !val('SELECT 1 FROM ' . t('departments') . ' WHERE id = ?', [$deptId])) json_fail('invalid', '부서를 선택해 주세요.', 422);
-    if ($managed !== null && !in_array($deptId, $managed, true)) json_fail('forbidden', '이 부서의 초대 코드를 만들 권한이 없습니다.', 403);
+    $name = $deptId === null ? null : val('SELECT name FROM ' . t('departments') . ' WHERE id = ?', [$deptId]);
+    if ($name === null) json_fail('invalid', '부서를 선택해 주세요.', 422);
+    if ($managed !== null && !in_array($deptId, $managed, true)) json_fail('forbidden', '이 부서의 초대 링크를 만들 권한이 없습니다.', 403);
     $role = in_enum($b, 'role', ['admin', 'teacher', 'viewer'], 'teacher', '역할');
     if ($role === 'admin' && $managed !== null) json_fail('forbidden', '부서 관리자 초대는 교회 관리자만 만들 수 있습니다.', 403);
     $maxUses = max(1, min(100, in_int($b, 'maxUses', 1) ?? 1));
     $days = max(1, min(90, in_int($b, 'days', 7) ?? 7));
-    $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    $code = '';
-    for ($i = 0; $i < 10; $i++) $code .= $alphabet[random_int(0, strlen($alphabet) - 1)];
-    $id = insert_id(
-        'INSERT INTO ' . t('invites') . ' (code, department_id, role, expires_at, max_uses, created_by) VALUES (?,?,?, (NOW() + INTERVAL ' . $days . ' DAY), ?, ?)',
-        [$code, $deptId, $role, $maxUses, $caller['id']]
-    );
-    audit('invite.create', 'invite', $id);
-    return ['id' => $id, 'code' => $code];
+    // 권한은 위에서 확인했으므로 부서 관리자(책임자 아님)도 만들 수 있게 맡긴다.
+    $inv = ra()->createInvite((int)$caller['account_id'], ['dept' => $deptId, 'role' => $role], $days, $maxUses, $name . ' ' . ROLE_LABELS[$role], $managed !== null);
+    audit('invite.create', 'invite', $inv['id']);
+    return $inv; // url 은 지금 한 번만 알 수 있다
 });
 
 route('DELETE', '/invites/{id}', function (array $p) {
     $caller = require_user_admin();
-    $inv = row('SELECT * FROM ' . t('invites') . ' WHERE id = ?', [(int)$p['id']]);
-    $managed = managed_dept_ids($caller);
-    if (!$inv || ($managed !== null && !in_array((int)$inv['department_id'], $managed, true))) json_fail('not_found', '초대 코드를 찾을 수 없습니다.', 404);
-    q('DELETE FROM ' . t('invites') . ' WHERE id = ?', [$inv['id']]);
-    audit('invite.delete', 'invite', (int)$inv['id']);
+    $id = (int)$p['id'];
+    if (!in_array($id, array_column(visible_invites($caller), 'id'), true)) json_fail('not_found', '초대 링크를 찾을 수 없습니다.', 404);
+    ra()->revokeInvite($id);
+    audit('invite.delete', 'invite', $id);
     return null;
 });
 
@@ -338,7 +329,8 @@ route('DELETE', '/departments/{id}', function (array $p) {
         foreach (rows('SELECT id FROM ' . t($tbl) . ' WHERE department_id = ?', [$d['id']]) as $r) cm_unlink($type, (int)$r['id']);
     }
     q('DELETE FROM ' . t('memberships') . ' WHERE department_id = ?', [$d['id']]);
-    q('DELETE FROM ' . t('invites') . ' WHERE department_id = ?', [$d['id']]);
+    foreach (ra()->invites() as $i) if ((int)($i['payload']['dept'] ?? 0) === (int)$d['id']) ra()->revokeInvite($i['id']);
+    q('DELETE FROM ' . t('invites') . ' WHERE department_id = ?', [$d['id']]); // 옛 초대 코드
     q('DELETE FROM ' . t('departments') . ' WHERE id = ?', [$d['id']]);
     audit('department.delete', 'department', (int)$d['id'], $d['name']);
     return null;

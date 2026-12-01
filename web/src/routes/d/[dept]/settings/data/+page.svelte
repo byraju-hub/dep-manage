@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { goto, invalidateAll } from '$app/navigation';
-	import { ApiError, addSampleData, backupUrl, createDemoAccount, deleteDemoAccount, deleteSampleData, getChurch, restoreBackup, runMigrations } from '$lib/api';
+	import { ApiError, addSampleData, backupUrl, deleteSampleData, restoreBackup, runMigrations } from '$lib/api';
 	import { onMount } from 'svelte';
 import { session } from '$lib/session.svelte';
 	import { url } from '$lib/url';
@@ -25,23 +25,6 @@ import { session } from '$lib/session.svelte';
 		}
 	}
 
-	let demoOn = $state(false);
-	let demoMsg = $state('');
-	onMount(async () => {
-		try { demoOn = !!(await getChurch()).demoAccount; } catch { /* 표시만 못 할 뿐 */ }
-	});
-	async function toggleDemo(on: boolean) {
-		error = demoMsg = '';
-		try {
-			if (on) await createDemoAccount();
-			else await deleteDemoAccount();
-			demoOn = on;
-			demoMsg = on ? '체험 계정을 만들었어요.' : '체험 계정을 지웠어요.';
-		} catch (e) {
-			error = e instanceof ApiError ? e.message : '처리하지 못했어요.';
-		}
-	}
-
 	// 백업 복원
 	let restoreFile = $state<File | null>(null);
 	let restoreWord = $state('');
@@ -57,7 +40,7 @@ import { session } from '$lib/session.svelte';
 			alert(`복원했어요. (표 ${r.tables}개, 사진 ${r.photos}장)
 복원 직전 상태는 서버의 data 폴더에 ${r.safetyFile} 로 남겨 두었어요.
 다시 로그인해 주세요.`);
-			location.href = url('/login');
+			location.href = url('/');
 		} catch (e) {
 			error = e instanceof ApiError ? e.message : '복원하지 못했어요.';
 		} finally {
@@ -95,7 +78,7 @@ import { session } from '$lib/session.svelte';
 	<section class="card box">
 		<h2>백업</h2>
 		<p class="sub">데이터베이스 전체와 학생·교사 사진을 zip 파일 하나로 내려받아요. 새 버전으로 올리기 전이나 정기적으로 받아 두세요. 파일 안의 <b>backup.sql</b>은 phpMyAdmin의 가져오기로 복원할 수 있어요.</p>
-		<p class="warnbox">이 파일에는 개인정보와 비밀번호 해시가 들어 있어요. 안전한 곳에만 보관하세요.</p>
+		<p class="warnbox">이 파일에는 개인정보가 들어 있어요. 안전한 곳에만 보관하세요.</p>
 		{#if session.user?.isDemo}
 			<p class="none">체험 계정에서는 백업 파일을 내려받을 수 없어요.</p>
 		{:else}
@@ -107,7 +90,7 @@ import { session } from '$lib/session.svelte';
 		<section class="card box">
 			<h2>백업에서 복원</h2>
 			<p class="sub">위에서 내려받은 백업 zip 파일로 데이터를 되돌려요. <b>지금 있는 모든 데이터(학생·교사·출석·심방·사용자·설정)가 백업 시점의 내용으로 바뀌어요.</b></p>
-			<p class="warnbox">복원 직전 상태는 서버의 data 폴더에 SQL 파일로 자동 저장되고, 복원이 중간에 실패하면 자동으로 되돌려요. 복원이 끝나면 로그아웃되니 백업 시점의 아이디·비밀번호로 다시 로그인하세요.</p>
+			<p class="warnbox">복원 직전 상태는 서버의 data 폴더에 SQL 파일로 자동 저장되고, 복원이 중간에 실패하면 자동으로 되돌려요. 계정과 비밀번호는 통합 로그인에 있어 백업과 상관없이 지금 것을 그대로 써요.</p>
 			<label class="field"><span>백업 zip 파일</span><input class="input" type="file" accept=".zip,application/zip" onchange={(e) => (restoreFile = e.currentTarget.files?.[0] ?? null)} disabled={restoring} /></label>
 			<label class="field"><span>확인을 위해 '복원'이라고 입력해 주세요</span><input class="input" bind:value={restoreWord} autocomplete="off" disabled={restoring} /></label>
 			<div><button class="btn danger" onclick={restore} disabled={restoring || !restoreFile}>{restoring ? '복원 중… (창을 닫지 마세요)' : '복원하기'}</button></div>
@@ -126,21 +109,7 @@ import { session } from '$lib/session.svelte';
 		{#if updateMsg}<p class="okmsg" role="status">{updateMsg}</p>{/if}
 	</section>
 
-	{#if !data.migrations?.pending && !session.user?.isDemo}
-		<section class="card box">
-			<h2>체험 계정</h2>
-			<p class="sub">누구나 둘러볼 수 있는 <b>보기 전용</b> 계정이에요. 아이디 <b>demo</b>, 비밀번호 <b>1234</b>. 모든 화면을 볼 수 있지만 저장·수정·삭제는 서버가 막고, 초대 코드·사용자 목록·백업은 볼 수 없어요. 로그인 화면에 이 계정 안내가 함께 나와요.</p>
-			<p class="warnbox">체험 계정으로 들어온 사람에게 <b>지금 들어 있는 학생·교사 정보가 모두 보여요.</b> 샘플 데이터만 있는 곳에서 켜 두세요.</p>
-			<div>
-				{#if demoOn}
-					<button class="btn danger" onclick={() => toggleDemo(false)}>체험 계정 지우기</button>
-				{:else}
-					<button class="btn btn-primary" onclick={() => toggleDemo(true)}>체험 계정 만들기</button>
-				{/if}
-			</div>
-			{#if demoMsg}<p class="okmsg" role="status">{demoMsg}</p>{/if}
-		</section>
-	{/if}
+	
 {/if}
 
 <section class="card box">

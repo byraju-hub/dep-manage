@@ -4,6 +4,18 @@ declare(strict_types=1);
 // 데이터베이스 구조 만들기와 업그레이드. 설치 마법사와 "업데이트 적용"에서 함께 쓴다.
 // 이 파일의 함수는 db()/dm_config() 에 기대지 않고, 받은 PDO 와 접두어만 쓴다. (설치 중에는 설정 파일이 아직 없다.)
 
+/** 접속 정보에서 DSN 을 만든다. 접속 주소에 포트를 붙여 쓸 수 있다. 예: localhost:3307 */
+function dm_dsn(array $d): string
+{
+    $host = (string)$d['host'];
+    $port = '';
+    if (preg_match('/^(.+):(\d{1,5})$/', $host, $m)) {
+        $host = $m[1];
+        $port = ';port=' . $m[2];
+    }
+    return 'mysql:host=' . $host . $port . ';dbname=' . $d['name'] . ';charset=utf8mb4';
+}
+
 /** 접두어는 영문 소문자로 시작하고 밑줄로 끝나는 짧은 글자만 허용한다. 예: dm_ */
 function valid_prefix(string $p): bool
 {
@@ -54,7 +66,8 @@ function run_migrations(PDO $pdo, string $p, string $dir): int
         if ($n <= $current) continue;
         $statements = require $file;
         foreach ($statements as $sql) {
-            $pdo->exec(str_replace('{p}', $p, $sql));
+            if (is_callable($sql)) $sql($pdo, $p); // 문장 하나로 안 되는 변경은 함수로 적는다
+            else $pdo->exec(str_replace('{p}', $p, $sql));
         }
         $st = $pdo->prepare("INSERT INTO `{$p}settings` (k, v) VALUES ('schema_version', ?) ON DUPLICATE KEY UPDATE v = VALUES(v)");
         $st->execute([json_encode($n)]);

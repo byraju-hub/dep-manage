@@ -29,4 +29,9 @@ foreach (['system', 'auth', 'orgs', 'people', 'activity', 'files', 'extra', 'cus
     require __DIR__ . '/controllers/' . $c . '.php';
 }
 
+// 새 버전 파일을 올렸는데 /install/ 을 아직 열지 않아 데이터베이스가 옛 구조이면, 오류가 나기 전에 안내한다.
+if (current_schema_version(db(), dm_config()['prefix']) < latest_schema_version(DM_ROOT . '/migrations') && !in_array($path, ['/system/status', '/church'], true)) {
+    json_fail('update_pending', '새 버전 파일이 올라왔지만 아직 마무리하지 않았습니다. 관리자가 주소창에 ' . rtrim(dm_app_home(), '/') . '/install/ 을 한 번 열어야 쓸 수 있어요.', 503);
+}
+
 dispatch($path);

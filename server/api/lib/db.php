@@ -10,8 +10,8 @@ function db(): PDO
     $c = dm_config();
     if (!$c) json_fail('not_installed', '아직 설치되지 않았습니다.', 503);
     $d = $c['db'];
-    $dsn = 'mysql:host=' . $d['host'] . ';dbname=' . $d['name'] . ';charset=utf8mb4';
-    $pdo = new PDO($dsn, $d['user'], $d['pass'], [
+    require_once __DIR__ . '/migrate.php';
+    $pdo = new PDO(dm_dsn($d), $d['user'], $d['pass'], [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         PDO::ATTR_EMULATE_PREPARES => false,

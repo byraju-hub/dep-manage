@@ -8,7 +8,6 @@ import { url } from '$lib/url';
 export const load = async ({ params }) => {
 	if (!session.loaded) await loadSession();
 	if (!session.user) redirect(307, url('/login'));
-	if (session.user.mustChangePassword) redirect(307, url('/password'));
 
 	const depts = await listDepartments();
 	const dept = depts.find((d) => d.id === Number(params.dept));

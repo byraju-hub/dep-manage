@@ -78,7 +78,7 @@ import Icon from './Icon.svelte';
 				<div class="name">{session.user?.name}</div>
 				<div class="role">{session.user?.roleLabel}</div>
 			</a>
-			<a class="out" href={url('/password')} aria-label="비밀번호 변경" title="비밀번호 변경"><Icon name="lock" size={18} /></a>
+			<a class="out" href={session.passwordUrl} data-sveltekit-reload aria-label="비밀번호 변경" title="비밀번호 변경"><Icon name="lock" size={18} /></a>
 			<button class="out" aria-label="로그아웃" title="로그아웃" onclick={signOut}><Icon name="logout" size={18} /></button>
 		</div>
 		<p class="copy">ⓒ {new Date().getFullYear()} {churchName}. All Rights Reserved.</p>

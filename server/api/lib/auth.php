@@ -3,8 +3,11 @@ declare(strict_types=1);
 
 // 세션, CSRF 방어, 역할(권한) 확인.
 //
-// 역할: viewer(열람) < teacher(교사) < admin(부서 관리자) < owner(교회 전체 관리자)
-// owner 는 users.is_owner 로 표시하고, 나머지는 memberships 에 부서마다 따로 둔다.
+// 로그인은 raju-auth(통합 로그인)가 맡는다. 부서 관리 세션에는 raju-auth 가 준 상태(raju_auth)만 두고, 요청마다 연결 파일로
+// "지금도 로그인되어 있고 부서 관리를 써도 되는가"를 확인한다.
+//
+// 역할: viewer(열람) < teacher(교사) < admin(부서 관리자) < owner(교회 관리자)
+// owner 는 raju-auth 의 부서 관리 책임자·최고관리자이고, 나머지는 memberships 에 부서마다 따로 둔다.
 
 const ROLE_RANK = ['viewer' => 1, 'teacher' => 2, 'admin' => 3, 'owner' => 4];
 
@@ -56,32 +59,90 @@ function verify_csrf(): void
     }
 }
 
-/** @return array<string, mixed>|null 로그인한 사용자 (승인된 계정만) */
+/** 로그인이 안 되었을 때 raju-auth 가 알려 준 이유와 보낼 주소 */
+function auth_failure(?array $set = null): ?array
+{
+    static $f = null;
+    if ($set !== null) $f = $set;
+    return $f;
+}
+
+/** @return array<string, mixed>|null 로그인한 사용자 (raju-auth 계정 + 부서 사용자 줄) */
 function current_user(): ?array
 {
     static $u = false;
     if ($u !== false) return $u;
     session_boot();
-    $id = $_SESSION['uid'] ?? null;
-    if (!$id) return $u = null;
-    $row = row('SELECT * FROM ' . t('users') . ' WHERE id = ?', [$id]);
-    if (!$row || $row['status'] !== 'active') {
-        unset($_SESSION['uid']);
+    $state = $_SESSION['raju_auth'] ?? null;
+    if (!is_array($state)) return $u = null;
+    $r = ra()->check($state, 0, dm_app_home());
+    if (!$r['ok']) {
+        auth_failure($r);
+        if ($r['reason'] === 'login' || $r['reason'] === 'forbidden') unset($_SESSION['raju_auth'], $_SESSION['uid']);
         return $u = null;
     }
-    return $u = $row;
+    return $u = dm_user_for($r['account']);
+}
+
+/**
+ * raju-auth 계정에 맞는 부서 사용자 줄을 찾거나 만들고, 이름·아이디·교회 관리자 표시를 맞춘다.
+ * 사용 허가를 받고 처음 들어온 사람은 어느 부서에도 속하지 않는다. 교회 관리자·부서 관리자가 역할을 정한다.
+ */
+function dm_user_for(array $a): array
+{
+    $row = row('SELECT * FROM ' . t('users') . ' WHERE account_id = ?', [$a['id']]);
+    if (!$row) {
+        // 연결 전의 옛 줄: 아이디와 이름이 모두 같을 때만 같은 사람으로 본다.
+        $old = $a['is_demo'] ? null : row('SELECT * FROM ' . t('users') . ' WHERE login_id = ? AND name = ? AND account_id IS NULL AND is_demo = 0', [$a['login_id'], $a['name']]);
+        if ($old) {
+            q('UPDATE ' . t('users') . ' SET account_id = ? WHERE id = ?', [$a['id'], $old['id']]);
+        } else {
+            $login = val('SELECT 1 FROM ' . t('users') . ' WHERE login_id = ?', [$a['login_id']]) ? 'au' . $a['id'] : $a['login_id'];
+            q('INSERT IGNORE INTO ' . t('users') . " (account_id, login_id, password_hash, name, status) VALUES (?, ?, '', ?, 'active')", [$a['id'], $login, $a['name']]);
+        }
+        $row = row('SELECT * FROM ' . t('users') . ' WHERE account_id = ?', [$a['id']]);
+    }
+    $login = $row['login_id'];
+    if ($a['login_id'] !== $login && !val('SELECT 1 FROM ' . t('users') . ' WHERE login_id = ? AND id <> ?', [$a['login_id'], $row['id']])) $login = $a['login_id'];
+    $new = ['name' => $a['name'], 'is_owner' => ($a['is_manager'] || $a['is_demo']) ? 1 : 0, 'is_demo' => $a['is_demo'] ? 1 : 0, 'status' => 'active', 'login_id' => $login];
+    foreach ($new as $k => $v) {
+        if ((string)$row[$k] !== (string)$v) {
+            q('UPDATE ' . t('users') . ' SET name = ?, is_owner = ?, is_demo = ?, status = ?, login_id = ? WHERE id = ?', [...array_values($new), $row['id']]);
+            break;
+        }
+    }
+    $_SESSION['uid'] = (int)$row['id']; // 변경 이력이 쓰는 부서 사용자 번호
+    return array_merge($row, $new, ['account_id' => $a['id'], 'login_id' => $a['login_id']]);
+}
+
+/** 초대 링크로 받은 부서·역할을 적용한다 (통합 로그인에서 들어온 직후). 이미 같거나 더 높은 역할이면 그대로 둔다. */
+function dm_apply_invites(array $u): void
+{
+    foreach (ra()->pendingInvites((int)$u['account_id']) as $p) {
+        $dept = (int)($p['payload']['dept'] ?? 0);
+        $role = (string)($p['payload']['role'] ?? '');
+        if ($dept > 0 && in_array($role, ['admin', 'teacher', 'viewer'], true) && val('SELECT 1 FROM ' . t('departments') . ' WHERE id = ?', [$dept])) {
+            $cur = memberships((int)$u['id'])[$dept]['role'] ?? null;
+            if (rank($role) > rank($cur)) {
+                q('INSERT INTO ' . t('memberships') . ' (user_id, department_id, role) VALUES (?,?,?) ON DUPLICATE KEY UPDATE role = VALUES(role)', [$u['id'], $dept, $role]);
+                audit('user.join', 'user', (int)$u['id'], $role);
+            }
+        }
+        ra()->markInviteApplied($p['use_id']);
+    }
 }
 
 /** 로그인을 요구한다. 변경 요청이면 CSRF 토큰도 확인한다. */
-function require_user(bool $allowPasswordChange = false): array
+function require_user(): array
 {
     check_origin();
     $u = current_user();
-    if (!$u) json_fail('unauthorized', '로그인이 필요합니다.', 401);
-    if (is_unsafe_method()) verify_csrf();
-    if ((int)$u['must_change_password'] === 1 && !$allowPasswordChange) {
-        json_fail('password_change_required', '비밀번호를 먼저 바꿔 주세요.', 403);
+    if (!$u) {
+        $f = auth_failure();
+        json_fail(($f['reason'] ?? '') === 'reauth' ? 'reauth' : 'unauthorized', $f['message'] ?? '로그인이 필요합니다.', 401,
+            ['url' => $f['url'] ?? ra()->loginUrl(dm_app_home()), 'reason' => $f['reason'] ?? 'login']);
     }
+    if (is_unsafe_method()) verify_csrf();
     return $u;
 }
 

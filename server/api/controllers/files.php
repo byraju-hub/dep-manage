@@ -289,6 +289,14 @@ route('POST', '/system/restore', function () {
     }
     $zip->close();
 
+    // 옛 버전의 백업이면 구조를 지금 버전으로 맞추고, 되살린 사용자를 통합 로그인 계정과 다시 잇는다.
+    try {
+        run_migrations($pdo, $prefix, DM_ROOT . '/migrations');
+        dm_ra_link_accounts($pdo, $prefix, ra_settings()['prefix']);
+    } catch (Throwable $e) {
+        dm_log('error', '복원 뒤 마무리: ' . $e->getMessage());
+    }
+
     // 사용자 표가 바뀌었으니 지금 로그인은 끝낸다.
     @audit('system.restore', null, null, count($inBackup) . '개 표, 사진 ' . $photos . '장');
     session_boot();

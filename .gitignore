@@ -4,3 +4,4 @@ backups/
 server/data/*
 !server/data/.htaccess
 dist/
+/tests/env/ra/

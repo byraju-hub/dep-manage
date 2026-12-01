@@ -1,18 +1,22 @@
 // 로그인한 사람과 그 사람의 부서별 역할. 서버(세션 쿠키)가 진짜 기준이고, 여기는 화면에 보여주려고 들고 있는 사본이다.
-import { goto } from '$app/navigation';
+// 로그인·비밀번호는 통합 로그인(raju-auth)이 맡는다. 로그인이 안 되어 있으면 api 가 그쪽으로 보낸다.
 import * as api from './api';
 import type { MeInfo, Membership, Role, SessionUser } from './types';
 import { url } from './url';
 
-export const session = $state<{ user: SessionUser | null; memberships: Membership[]; loaded: boolean }>({
+export const session = $state<{ user: SessionUser | null; memberships: Membership[]; loaded: boolean; authHome: string; passwordUrl: string }>({
 	user: null,
 	memberships: [],
-	loaded: false
+	loaded: false,
+	authHome: '',
+	passwordUrl: ''
 });
 
 function apply(me: MeInfo) {
 	session.user = me.user;
 	session.memberships = me.memberships;
+	session.authHome = me.authHome;
+	session.passwordUrl = me.passwordUrl;
 	session.loaded = true;
 }
 
@@ -22,7 +26,7 @@ function clear() {
 	session.loaded = true;
 }
 
-/** 서버에 지금 로그인되어 있는지 물어본다. */
+/** 서버에 지금 로그인되어 있는지 물어본다. 로그인이 필요하면 통합 로그인으로 넘어간다. */
 export async function loadSession(): Promise<boolean> {
 	try {
 		apply(await api.fetchMe());
@@ -33,25 +37,17 @@ export async function loadSession(): Promise<boolean> {
 	}
 }
 
-export async function doLogin(loginId: string, password: string): Promise<void> {
-	apply(await api.login(loginId, password));
-}
-
+/** 부서 관리와 통합 로그인(모든 프로그램)에서 로그아웃한다. */
 export async function doLogout(): Promise<void> {
+	let to = url('/');
 	try {
-		await api.logout();
+		to = await api.logout();
 	} catch {
-		// 이미 로그아웃된 상태여도 화면은 로그인으로 보낸다.
+		// 이미 로그아웃된 상태면 첫 화면으로 (거기서 통합 로그인으로 간다)
 	}
 	clear();
-	await goto(url('/login'));
+	location.assign(to);
 }
-
-// 쓰는 도중에 로그인이 풀리면 로그인 화면으로 보낸다.
-api.setUnauthorizedHandler(() => {
-	clear();
-	void goto(url('/login'));
-});
 
 const RANK: Record<string, number> = { viewer: 1, teacher: 2, admin: 3, owner: 4 };
 

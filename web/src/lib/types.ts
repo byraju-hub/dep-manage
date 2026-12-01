@@ -158,31 +158,24 @@ export interface Church {
 	logo?: string | null;
 	/** 탭 아이콘 토큰(없으면 null). 없으면 로고를 쓴다. */
 	favicon?: string | null;
-	/** 초대 코드 없이도 가입 신청을 받는지 */
-	openSignup?: boolean;
 	/** 개인정보 관리책임자 이름과 연락처(개인정보 처리 방침에 표시) */
 	privacyOfficer?: string;
 	privacyContact?: string;
 	/** 책임자·문의처를 교적(ch-manage)에서 가져오는 중이면 true (여기서는 고치지 않는다) */
 	privacyFromCm?: boolean;
-	/** 교적이 함께 설치돼 있어 교적 최고관리자 계정으로도 로그인할 수 있는지 */
-	cmLogin?: boolean;
-	/** 체험 계정이 만들어져 있는지 */
-	demoAccount?: boolean;
 }
 
 export type Role = 'admin' | 'teacher' | 'viewer';
 
 export interface SessionUser {
 	id: number;
+	/** 통합 로그인(raju-auth) 계정 번호 */
+	accountId: number;
 	name: string;
 	loginId: string;
 	isOwner: boolean;
 	/** 체험 계정: 모든 화면을 볼 수 있지만 보기만 가능 */
 	isDemo?: boolean;
-	/** 교적(ch-manage) 최고관리자와 연결된 계정: 비밀번호는 교적에서 바꾼다 */
-	cmLinked?: boolean;
-	mustChangePassword: boolean;
 	roleLabel: string;
 }
 
@@ -191,15 +184,19 @@ export interface Membership {
 	role: Role;
 }
 
-/** GET /auth/me 와 로그인 응답 */
+/** GET /auth/me */
 export interface MeInfo {
 	user: SessionUser;
 	memberships: Membership[];
 	csrf: string;
+	/** 통합 로그인 첫 화면과 비밀번호 변경 주소 */
+	authHome: string;
+	passwordUrl: string;
 }
 
 export interface UserRow {
 	id: number;
+	accountId: number;
 	loginId: string;
 	name: string;
 	isOwner: boolean;
@@ -211,7 +208,6 @@ export interface UserRow {
 
 export interface InviteRow {
 	id: number;
-	code: string;
 	deptId: number | null;
 	deptName: string | null;
 	role: Role;

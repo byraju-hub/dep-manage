@@ -23,7 +23,8 @@
 			<div><dt>권한</dt><dd>{session.user?.roleLabel}</dd></div>
 		</dl>
 		<div class="row">
-			<a class="btn btn-primary" href={url('/password')}>비밀번호 바꾸기</a>
+			<a class="btn btn-primary" href={session.passwordUrl} data-sveltekit-reload>비밀번호 바꾸기</a>
+			<a class="btn" href={session.authHome} data-sveltekit-reload>다른 프로그램</a>
 			<button class="btn" onclick={doLogout}>로그아웃</button>
 		</div>
 	</section>

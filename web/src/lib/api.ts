@@ -49,11 +49,18 @@ export class ApiError extends Error {
 }
 
 let csrf = '';
-let onUnauthorized: () => void = () => {};
 
-/** 로그인이 풀렸을 때 할 일(로그인 화면으로 보내기)을 session 쪽에서 등록한다. */
-export function setUnauthorizedHandler(fn: () => void) {
-	onUnauthorized = fn;
+/**
+ * 통합 로그인(raju-auth)으로 보낸다. 로그인을 마치면 지금 보던 화면으로 돌아온다.
+ * 소개 페이지의 '데모 사이트 구경하기'(?demo=1)로 왔으면 체험 계정 안내를 보여 준다.
+ * 이동하는 동안 화면이 이어지지 않도록 끝나지 않는 약속을 돌려준다.
+ */
+function goLogin(loginUrl: string): Promise<never> {
+	const u = new URL(loginUrl, location.href);
+	if (u.searchParams.has('return')) u.searchParams.set('return', location.pathname + location.search);
+	if (new URLSearchParams(location.search).get('demo') === '1') u.searchParams.set('demo', '1');
+	location.assign(u.toString());
+	return new Promise<never>(() => {});
 }
 
 type Query = Record<string, string | number | null | undefined | boolean>;
@@ -83,7 +90,7 @@ async function call<T>(method: string, path: string, body?: unknown, query?: Que
 		throw new ApiError('network', '서버에 연결하지 못했어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.', 0);
 	}
 
-	let json: { ok?: boolean; data?: T; error?: { code?: string; message?: string } } | null = null;
+	let json: { ok?: boolean; data?: T; error?: { code?: string; message?: string; url?: string } } | null = null;
 	try {
 		json = await res.json();
 	} catch {
@@ -91,8 +98,8 @@ async function call<T>(method: string, path: string, body?: unknown, query?: Que
 	}
 	if (!res.ok || !json?.ok) {
 		const code = json?.error?.code ?? 'error';
-		// 로그인/내 정보 확인 중의 401 은 정상 흐름이라 여기서 처리하지 않는다.
-		if (res.status === 401 && !path.startsWith('/auth/')) onUnauthorized();
+		// 로그인이 끝났거나 비밀번호를 다시 확인해야 하면(401 + 주소) 통합 로그인으로 보낸다.
+		if (res.status === 401 && json?.error?.url) return goLogin(json.error.url);
 		throw new ApiError(code, json?.error?.message ?? '요청을 처리하지 못했어요. 잠시 뒤 다시 시도해 주세요.', res.status);
 	}
 	return json.data as T;
@@ -112,27 +119,20 @@ function remember(me: MeInfo): MeInfo {
 	return me;
 }
 
-export async function login(loginId: string, password: string): Promise<MeInfo> {
-	return remember(await post<MeInfo>('/auth/login', { loginId, password }));
-}
 export async function fetchMe(): Promise<MeInfo> {
 	return remember(await get<MeInfo>('/auth/me'));
 }
-export async function logout(): Promise<void> {
-	await post('/auth/logout');
+/** 부서 관리에서 로그아웃하고, 통합 로그인 로그아웃 주소를 돌려받는다. */
+export async function logout(): Promise<string> {
+	const r = await post<{ url: string }>('/auth/logout');
 	csrf = '';
+	return r.url;
 }
-export const changePassword = (current: string, newPassword: string) => post('/auth/password', { current, newPassword });
-export const checkInvite = (code: string) => get<{ department: string | null; role: Role; roleLabel: string }>(`/invites/${encodeURIComponent(code)}/check`);
-export const join = (v: { code?: string; loginId: string; name: string; password: string }) => post<{ status: string }>('/auth/join', v);
 
 // ===== 교회 =====
 export const getChurch = () => get<Church>('/church');
 export const updateChurchName = (name: string) => put('/church', { name });
 export const updatePrivacyContact = (privacyOfficer: string, privacyContact: string) => put('/church', { privacyOfficer, privacyContact });
-export const createDemoAccount = () => post<{ loginId: string }>('/system/demo-account');
-export const deleteDemoAccount = () => del('/system/demo-account');
-export const updateOpenSignup = (openSignup: boolean) => put('/church', { openSignup });
 export const updateFonts = (fonts: FontSettings) => put('/church', { fonts });
 
 // ===== 부서 =====
@@ -272,10 +272,9 @@ export async function getDashboard(deptId: number) {
 
 // ===== 사용자 · 초대 (설정) =====
 export const listUsers = () => get<UserRow[]>('/users');
-export const updateUser = (id: number, v: { status?: 'active' | 'disabled'; name?: string; memberships?: Array<{ deptId: number; role: Role | null }> }) => patch(`/users/${id}`, v);
-export const resetUserPassword = (id: number) => post<{ tempPassword: string }>(`/users/${id}/reset-password`);
+export const updateUser = (id: number, v: { memberships: Array<{ deptId: number; role: Role | null }> }) => patch(`/users/${id}`, v);
 export const listInvites = () => get<InviteRow[]>('/invites');
-export const createInvite = (v: { deptId: number; role: Role; maxUses: number; days: number }) => post<{ id: number; code: string }>('/invites', v);
+export const createInvite = (v: { deptId: number; role: Role; maxUses: number; days: number }) => post<{ id: number; url: string }>('/invites', v);
 export const deleteInvite = (id: number) => del(`/invites/${id}`);
 
 // ===== 샘플 데이터 (설정 → 데이터) =====
@@ -315,6 +314,7 @@ export async function restoreBackup(file: File, confirmWord: string): Promise<{ 
 		throw new ApiError('network', '서버에 연결하지 못했어요.', 0);
 	}
 	const json = await res.json().catch(() => null);
+	if (res.status === 401 && json?.error?.url) return goLogin(json.error.url);
 	if (!res.ok || !json?.ok) throw new ApiError(json?.error?.code ?? 'error', json?.error?.message ?? '복원하지 못했어요. 파일이 서버의 업로드 제한보다 클 수 있어요.', res.status);
 	return json.data;
 }
@@ -337,7 +337,7 @@ async function sendFile<T>(path: string, file: File, field = 'photo'): Promise<T
 	}
 	const json = await res.json().catch(() => null);
 	if (!res.ok || !json?.ok) {
-		if (res.status === 401) onUnauthorized();
+		if (res.status === 401 && json?.error?.url) return goLogin(json.error.url);
 		// JSON 이 아닌 응답은 호스팅의 업로드 보안 장치가 막은 경우다.
 		const blocked = json === null && res.status === 403 ? '서버의 보안 설정이 이 파일을 막았어요. 다른 사진으로 시도해 주세요.' : null;
 		throw new ApiError(json?.error?.code ?? 'error', json?.error?.message ?? blocked ?? '올리지 못했어요.', res.status);

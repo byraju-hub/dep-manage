@@ -1,7 +1,8 @@
 <?php
 declare(strict_types=1);
 
-// 설치 마법사. 브라우저에서 /install/ 에 들어와 DB 정보와 관리자 계정만 입력하면 설치가 끝난다.
+// 설치 마법사. 브라우저에서 /install/ 에 들어와 DB 정보, 교회·부서, 통합 로그인(raju-auth) 연결만 입력하면 설치가 끝난다.
+// 계정은 raju-auth 가 맡으므로 관리자 계정을 만들지 않는다. 교회 관리자는 raju-auth 의 부서 관리 책임자(최고관리자 포함)다.
 // 설치가 끝나면 data/config.php 가 생기고, 그 뒤로 이 화면은 "이미 설치됨"만 보여준다.
 
 define('DM_ROOT', dirname(__DIR__));
@@ -9,6 +10,7 @@ define('DM_DATA', DM_ROOT . '/data');
 require DM_ROOT . '/api/lib/util.php';
 require DM_ROOT . '/api/lib/migrate.php';
 require DM_ROOT . '/api/lib/sample.php';
+require DM_ROOT . '/api/lib/rajuauth.php';
 require __DIR__ . '/finalize.php';
 
 ini_set('display_errors', '0');
@@ -39,7 +41,7 @@ function presets(): array
 
 function page(string $title, string $content, int $step = 0): never
 {
-    $steps = ['환경 점검', '데이터베이스', '교회 · 부서', '관리자 계정', '완료'];
+    $steps = ['환경 점검', '데이터베이스', '교회 · 부서', '통합 로그인', '완료'];
     echo '<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>' . h($title) . ' · dep-manage 설치</title><style>
 :root{--accent:#2563eb;--ink:#17202a;--muted:#5b6678;--line:#e1e7f5;--line2:#d5ddf0;--bg:#f3f6ff}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 "Noto Sans KR","Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif}
@@ -83,7 +85,57 @@ table.chk{width:100%;border-collapse:collapse}table.chk td{padding:8px 0;border-
 // ===== 이미 설치된 경우 =====
 if (is_file(DM_DATA . '/config.php')) {
     $fixed = dm_needs_finalize() ? dm_finalize_web() : 0;
-    page('이미 설치됨', ($fixed ? '<div class="ok">새 버전의 화면 파일 ' . $fixed . '개를 이 폴더에 맞게 마무리했어요. 이제 프로그램을 여시면 돼요. 데이터베이스 변경이 있는 버전이면 로그인 후 설정 → 데이터에서 <b>업데이트 적용</b>을 눌러 주세요.</div>' : '') .  '<h1>이미 설치되어 있어요</h1><p class="sub">이 프로그램은 설치가 끝났습니다. 다시 설치하려면 서버의 <b>data/config.php</b> 를 지운 뒤 이 화면을 다시 여세요. (데이터베이스의 자료는 지워지지 않습니다.)</p><p><a class="btn p" href="' . h($base) . '/">프로그램으로 가기</a></p>');
+    $cfg = require DM_DATA . '/config.php';
+    $p = $cfg['prefix'];
+    $migrated = 0;
+    $migrateError = '';
+    $raForm = '';
+    $renamed = '';
+    $_SESSION['up_csrf'] ??= bin2hex(random_bytes(16));
+    $pdo0 = null;
+    try {
+        $pdo0 = new PDO(dm_dsn($cfg['db']), $cfg['db']['user'], $cfg['db']['pass'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC, PDO::ATTR_EMULATE_PREPARES => false]);
+        // raju-auth 를 찾지 못했을 때 앞글자·주소를 고쳐 적는 양식
+        if ($_SERVER['REQUEST_METHOD'] === 'POST' && hash_equals($_SESSION['up_csrf'], (string)($_POST['csrf'] ?? '')) && ($_POST['act'] ?? '') === 'raju') {
+            $ap = trim((string)($_POST['au_prefix'] ?? 'au_'));
+            $au = trim((string)($_POST['auth_url'] ?? '/auth'));
+            if (valid_prefix($ap) && RajuAuthClient::isSafePath($au)) dm_ra_save_settings($pdo0, $p, $ap, $au);
+        }
+        $migrated = run_migrations($pdo0, $p, DM_ROOT . '/migrations');
+        $ra = dm_ra_settings($pdo0, $p);
+        if (dm_ra_problem($pdo0, $ra['prefix']) === '') {
+            // 부서 관리를 통합 로그인 프로그램 목록에 등록(주소·버전)하고, 처음 한 번 가입 승인·교회 관리자를 사용 허가로 옮긴다.
+            dm_ra_register($pdo0, $ra['prefix'], $base);
+            dm_ra_link_accounts($pdo0, $p, $ra['prefix']);
+            if ($pdo0->query("SELECT v FROM `{$p}settings` WHERE k = 'raju_grants_copied'")->fetchColumn() === false) {
+                dm_ra_copy_grants($pdo0, $p, $ra['prefix']);
+                dm_ra_set($pdo0, $p, 'raju_grants_copied', date('c'));
+            }
+        }
+        $list = json_decode((string)$pdo0->query("SELECT v FROM `{$p}settings` WHERE k = 'raju_renamed'")->fetchColumn(), true);
+        if ($list) {
+            $renamed = '<div class="box"><b>아이디가 바뀐 사람이 있어요.</b> 통합 로그인에 같은 아이디를 쓰는 다른 사람이 있어서 새 아이디로 만들었어요. 비밀번호는 그대로예요. 본인에게 알려 주세요.<ul>'
+                . implode('', array_map(fn($r) => '<li>' . h($r['name']) . ': ' . h($r['old']) . ' → <b>' . h($r['new']) . '</b></li>', $list)) . '</ul></div>';
+        }
+    } catch (Throwable $e) {
+        $migrateError = '데이터베이스를 새 버전으로 바꾸지 못했어요. (' . h(preg_replace('/\s+/', ' ', mb_substr($e->getMessage(), 0, 200))) . ')';
+        if ($pdo0) {
+            $ra = dm_ra_settings($pdo0, $p);
+            if (dm_ra_problem($pdo0, $ra['prefix']) !== '') {
+                $raForm = '<form method="post"><input type="hidden" name="csrf" value="' . h($_SESSION['up_csrf']) . '"><input type="hidden" name="act" value="raju">'
+                    . '<p class="sub">raju-auth 를 먼저 설치(또는 새 버전으로 올림)하고 이 화면을 다시 여세요. 앞글자나 주소가 기본값과 다르면 고쳐 적어 주세요.</p>'
+                    . '<div class="grid"><div class="row"><label for="au_prefix">raju-auth 표 앞글자</label><input id="au_prefix" type="text" name="au_prefix" value="' . h($ra['prefix']) . '"></div>'
+                    . '<div class="row"><label for="auth_url">raju-auth 주소</label><input id="auth_url" type="text" name="auth_url" value="' . h($ra['url']) . '"></div></div>'
+                    . '<div class="actions"><span></span><button class="btn p" type="submit">다시 확인</button></div></form>';
+            }
+        }
+    }
+    page('이미 설치됨',
+        ($fixed ? '<div class="ok">새 버전의 화면 파일 ' . $fixed . '개를 이 폴더에 맞게 마무리했어요.</div>' : '')
+        . ($migrated ? '<div class="ok">데이터베이스를 새 버전으로 바꿨어요. (변경 ' . $migrated . '건)</div>' : '')
+        . ($migrateError !== '' ? '<div class="err" role="alert">' . $migrateError . '</div>' . $raForm : '')
+        . $renamed
+        . '<h1>이미 설치되어 있어요</h1><p class="sub">이 프로그램은 설치가 끝났습니다. 다시 설치하려면 서버의 <b>data/config.php</b> 를 지운 뒤 이 화면을 다시 여세요. (데이터베이스의 자료는 지워지지 않습니다.)</p><p><a class="btn p" href="' . h($base) . '/">프로그램으로 가기</a></p>');
 }
 
 $S = &$_SESSION['inst'];
@@ -109,7 +161,7 @@ function checks(): array
 
 function connect(array $d): PDO
 {
-    return new PDO('mysql:host=' . $d['host'] . ';dbname=' . $d['name'] . ';charset=utf8mb4', $d['user'], $d['pass'], [
+    return new PDO(dm_dsn($d), $d['user'], $d['pass'], [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
     ]);
 }
@@ -160,14 +212,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $S['step'] = 4;
             }
         } elseif ($act === 'install') {
-            $login = trim((string)($_POST['login'] ?? ''));
-            $name = trim((string)($_POST['aname'] ?? ''));
-            $pw = (string)($_POST['pw'] ?? '');
-            $S['admin_form'] = ['login' => $login, 'aname' => $name];
-            if (!preg_match('/^[A-Za-z0-9_.\-]{3,50}$/', $login)) $error = '아이디는 영문, 숫자, - _ . 으로 3자 이상 만들어 주세요.';
-            elseif ($name === '' || mb_strlen($name) > 50) $error = '이름을 입력해 주세요.';
-            elseif (mb_strlen($pw) < 8) $error = '비밀번호는 8자 이상으로 만들어 주세요.';
-            elseif ($pw !== (string)($_POST['pw2'] ?? '')) $error = '비밀번호가 서로 일치하지 않아요.';
+            $auPrefix = trim((string)($_POST['au_prefix'] ?? 'au_'));
+            $authUrl = rtrim(trim((string)($_POST['auth_url'] ?? '/auth')), '/');
+            $S['ra_form'] = ['au_prefix' => $auPrefix, 'auth_url' => $authUrl];
+            if (!valid_prefix($auPrefix)) $error = 'raju-auth 표 앞글자는 영문 소문자로 시작하고 밑줄(_)로 끝나게 써 주세요. 예: au_';
+            elseif (!RajuAuthClient::isSafePath($authUrl)) $error = 'raju-auth 주소는 / 로 시작하는 이 사이트 안의 주소로 써 주세요. 예: /auth';
+            elseif (empty($S['db']) || empty($S['prefix']) || empty($S['org'])) $error = '앞 단계 입력이 사라졌어요. 처음부터 다시 진행해 주세요.';
             else {
                 $pdo = null;
                 $created = false;
@@ -175,8 +225,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $p = $S['prefix'];
                     $pdo = connect($S['db']);
                     if (prefix_in_use($pdo, $p)) throw new RuntimeException('이미 같은 접두어의 표가 있어요. 2단계에서 다시 시도해 주세요.');
+                    if (($why = dm_ra_problem($pdo, $auPrefix)) !== '') throw new RuntimeException($why);
                     $created = true;
+                    $GLOBALS['dm_ra_install'] = ['prefix' => $auPrefix, 'url' => $authUrl];
                     run_migrations($pdo, $p, DM_ROOT . '/migrations');
+                    dm_ra_save_settings($pdo, $p, $auPrefix, $authUrl);
 
                     $org = $S['org'];
                     [$pname, , $terms, $grades] = presets()[$org['preset']];
@@ -206,8 +259,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $prev = $gid;
                     }
 
-                    $pdo->prepare("INSERT INTO `{$p}users` (login_id, password_hash, name, is_owner, status) VALUES (?,?,?,1,'active')")
-                        ->execute([$login, password_hash($pw, PASSWORD_DEFAULT), $name]);
+                    // 계정은 raju-auth 가 맡는다. 프로그램 목록에 등록하면 raju-auth 최고관리자가 교회 관리자로 바로 들어온다.
+                    dm_ra_register($pdo, $auPrefix, $base);
+                    dm_ra_set($pdo, $p, 'raju_grants_copied', date('c'));
 
                     if ($org['sample'] && $grades) {
                         sample_seed_department($pdo, $p, $deptId, true);
@@ -283,22 +337,23 @@ if ($step === 3) {
         . '<div class="grid"><div class="row"><label for="dept">부서 이름</label><input id="dept" type="text" name="dept" value="' . h($o['dept']) . '" placeholder="비우면 부서 종류 이름을 써요"></div><div class="row"><label for="pastor">담당 교역자</label><input id="pastor" type="text" name="pastor" value="' . h($o['pastor']) . '" placeholder="예: 김은혜 목사"></div></div>'
         . '<div class="row"><label for="head">부장 · 부서장</label><input id="head" type="text" name="head" value="' . h($o['head']) . '" placeholder="예: 박성실 집사" style="max-width:320px"></div>'
         . '<div class="box"><label style="display:flex;gap:8px;align-items:flex-start;margin:0;color:var(--ink)"><input type="checkbox" name="sample" value="1"' . (!empty($o['sample']) ? ' checked' : '') . ' style="margin-top:4px"><span>샘플 데이터로 시작해 보기<div class="hint" style="font-weight:400">가상의 학생·교사·출석·심방 자료를 넣어서 화면을 눈으로 확인할 수 있어요. 나중에 설정 → 데이터에서 <b>샘플 데이터 삭제</b> 버튼으로 한 번에 지울 수 있고, 직접 입력한 자료는 그대로 남아요.</div></span></label></div>'
-        . '<div class="actions"><button class="btn" type="submit" name="act" value="back" formnovalidate>이전</button><button class="btn p" type="submit">다음: 관리자 계정</button></div></form>', 3);
+        . '<div class="actions"><button class="btn" type="submit" name="act" value="back" formnovalidate>이전</button><button class="btn p" type="submit">다음: 통합 로그인</button></div></form>', 3);
 }
 
 if ($step === 4) {
-    $a = $S['admin_form'] ?? ['login' => '', 'aname' => ''];
-    page('관리자 계정', $err . '<h1>관리자 계정을 만들어요</h1><p class="sub">교회 전체를 관리하는 첫 번째 계정이에요. 비밀번호는 8자 이상으로 만들어 주세요.</p>'
+    $parent = substr($base, 0, (int)strrpos($base, '/'));
+    $r = $S['ra_form'] ?? ['au_prefix' => 'au_', 'auth_url' => $parent . '/auth'];
+    page('통합 로그인', $err . '<h1>통합 로그인(raju-auth)과 연결해요</h1><p class="sub">부서 관리는 계정을 따로 두지 않고 <b>raju-auth</b> 로그인을 함께 씁니다. raju-auth 최고관리자(또는 부서 관리 책임자)로 들어오면 교회 관리자가 됩니다. 다른 사람은 부서 관리의 초대 링크를 받거나, raju-auth 에서 사용 허가를 받은 뒤 부서 역할을 받습니다.</p>'
         . '<form method="post" autocomplete="off">' . csrf_field() . '<input type="hidden" name="act" value="install">'
-        . '<div class="grid"><div class="row"><label for="aname">이름</label><input id="aname" type="text" name="aname" value="' . h($a['aname']) . '" placeholder="예: 김선생"></div><div class="row"><label for="login">아이디</label><input id="login" type="text" name="login" value="' . h($a['login']) . '" autocomplete="username"></div></div>'
-        . '<div class="grid"><div class="row"><label for="pw">비밀번호</label><input id="pw" type="password" name="pw" autocomplete="new-password"></div><div class="row"><label for="pw2">비밀번호 확인</label><input id="pw2" type="password" name="pw2" autocomplete="new-password"></div></div>'
+        . '<div class="grid"><div class="row"><label for="au_prefix">raju-auth 표 앞글자</label><input id="au_prefix" type="text" name="au_prefix" value="' . h($r['au_prefix']) . '"><div class="hint">raju-auth 설치 때 정한 값 (기본 au_)</div></div>'
+        . '<div class="row"><label for="auth_url">raju-auth 주소</label><input id="auth_url" type="text" name="auth_url" value="' . h($r['auth_url']) . '"><div class="hint">예: /auth</div></div></div>'
         . '<div class="actions"><button class="btn" type="submit" name="act" value="back" formnovalidate>이전</button><button class="btn p" type="submit">설치하기</button></div></form>', 4);
 }
 
 // 5단계: 완료
 $sample = !empty($S['done']['sample']);
 unset($_SESSION['inst']);
-page('완료', '<h1>설치가 끝났어요</h1><div class="ok">데이터베이스 표를 만들고 관리자 계정을 등록했어요.</div>'
+page('완료', '<h1>설치가 끝났어요</h1><div class="ok">데이터베이스 표를 만들고 통합 로그인과 연결했어요.</div>'
     . ($sample ? '<p class="sub">샘플 데이터가 들어 있어요. 설정 → 데이터에서 언제든 지울 수 있어요.</p>' : '')
-    . '<p class="sub">이제 방금 만든 아이디와 비밀번호로 로그인하세요. 보안을 위해 이 설치 화면은 앞으로 열리지 않아요.</p>'
+    . '<p class="sub">부서 관리를 raju-auth 프로그램 목록에 등록했어요. raju-auth 최고관리자 계정으로 들어오면 교회 관리자예요. 보안을 위해 이 설치 화면은 앞으로 열리지 않아요.</p>'
     . '<p><a class="btn p" href="' . h($base) . '/">로그인하러 가기</a></p>', 5);

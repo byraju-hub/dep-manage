@@ -31,14 +31,14 @@ class ApiFail extends Exception
     }
 }
 
-function json_fail(string $code, string $message, int $status = 400): never
+function json_fail(string $code, string $message, int $status = 400, array $extra = []): never
 {
     if (!empty($GLOBALS['dm_throw'])) throw new ApiFail($code, $message, $status);
     security_headers();
     http_response_code($status);
     header('Content-Type: application/json; charset=utf-8');
     header('Cache-Control: no-store');
-    echo json_encode(['ok' => false, 'error' => ['code' => $code, 'message' => $message]], JSON_UNESCAPED_UNICODE);
+    echo json_encode(['ok' => false, 'error' => ['code' => $code, 'message' => $message] + $extra], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit;
 }
 
@@ -132,7 +132,7 @@ function in_enum(array $a, string $key, array $allowed, string $default, string 
 /** 체험 계정(is_demo)은 보기만 할 수 있다. 로그아웃만 예외이고, 초대 코드·사용자 목록·백업은 읽는 것도 막는다. */
 function guard_demo(string $method, string $path): void
 {
-    if ($path === '/auth/login' || $path === '/auth/join') return;
+    if ($path === '/auth/callback') return;
     $u = current_user();
     if (!$u || (int)($u['is_demo'] ?? 0) !== 1) return;
     if ($method !== 'GET' && $method !== 'HEAD' && $path !== '/auth/logout') {
