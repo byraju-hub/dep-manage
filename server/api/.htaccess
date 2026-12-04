@@ -1,6 +1,10 @@
 # 존재하지 않는 주소는 모두 index.php 로 보낸다. (사이트 폴더의 .htaccess 규칙보다 이 규칙이 우선한다.)
 <IfModule mod_rewrite.c>
   RewriteEngine On
+  # http:// 로 들어오면 https:// 로 보낸다 (비밀번호가 암호화 없이 오가지 않게)
+  RewriteCond %{HTTPS} !=on
+  RewriteCond %{HTTP:X-Forwarded-Proto} !=https
+  RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
   RewriteCond %{REQUEST_FILENAME} !-f
   RewriteRule ^ index.php [L]
 </IfModule>
