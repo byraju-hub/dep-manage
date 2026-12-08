@@ -39,6 +39,10 @@ docs/     설계·디자인 문서
 [Releases](https://github.com/byraju-hub/dep-manage/releases)에서 (첫 공개 버전은 `v0.1.0`입니다) `dep-manage-vX.Y.Z.zip` 을 받아 압축을 풀고, 안의 내용을 호스팅 사이트 폴더에 올린 뒤 `/install/` 을 열면 됩니다. 자세한 순서는 zip 안의 `설치가이드.pdf` (소스: `docs/install-guide.html`) 를 보세요.
 zip 은 `v0.1.1` 같은 태그를 올리면 GitHub Actions 가 만들고, 내 컴퓨터에서는 `./scripts/build-release.sh` 로 만들 수 있습니다.
 
+## 탭 이름·아이콘을 교회에 맞추기
+
+브라우저 탭 이름이나 아이콘처럼 `<head>` 에 넣을 내용이 있으면 서버의 `data/head.html` 에 적고 `/install/` 을 한 번 엽니다. 예: `<title>○○교회</title>`. 새 버전을 덮어써도 이 파일은 남고, `/install/` 을 열 때 다시 적용됩니다. 파일을 고친 내용은 다음에 화면 파일을 새로 올릴 때 반영됩니다. 이 파일의 내용은 화면에 그대로 들어가므로 직접 만든 코드만 넣으세요.
+
 ## 개발과 배포
 
 ```
