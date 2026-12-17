@@ -85,10 +85,10 @@ function current_user(): ?array
 }
 
 /**
- * raju-auth 계정에 맞는 부서 사용자 줄을 찾거나 만들고, 이름·아이디·교회 관리자 표시를 맞춘다.
- * 사용 허가를 받고 처음 들어온 사람은 어느 부서에도 속하지 않는다. 교회 관리자·부서 관리자가 역할을 정한다.
+ * raju-auth 계정의 부서 사용자 줄(dm_users)을 찾고, 없으면 만든다. 로그인할 때와
+ * 사용자 목록이 아직 들어온 적 없는 사람을 미리 올릴 때 같이 쓴다. 세션은 건드리지 않는다.
  */
-function dm_user_for(array $a): array
+function dm_user_row(array $a): array
 {
     $row = row('SELECT * FROM ' . t('users') . ' WHERE account_id = ?', [$a['id']]);
     if (!$row) {
@@ -102,6 +102,16 @@ function dm_user_for(array $a): array
         }
         $row = row('SELECT * FROM ' . t('users') . ' WHERE account_id = ?', [$a['id']]);
     }
+    return $row;
+}
+
+/**
+ * raju-auth 계정에 맞는 부서 사용자 줄을 찾거나 만들고, 이름·아이디·교회 관리자 표시를 맞춘다.
+ * 사용 허가를 받고 처음 들어온 사람은 어느 부서에도 속하지 않는다. 교회 관리자·부서 관리자가 역할을 정한다.
+ */
+function dm_user_for(array $a): array
+{
+    $row = dm_user_row($a);
     $login = $row['login_id'];
     if ($a['login_id'] !== $login && !val('SELECT 1 FROM ' . t('users') . ' WHERE login_id = ? AND id <> ?', [$a['login_id'], $row['id']])) $login = $a['login_id'];
     $new = ['name' => $a['name'], 'is_owner' => ($a['is_manager'] || $a['is_demo']) ? 1 : 0, 'is_demo' => $a['is_demo'] ? 1 : 0, 'status' => 'active', 'login_id' => $login];

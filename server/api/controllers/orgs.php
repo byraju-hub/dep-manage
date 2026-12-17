@@ -177,6 +177,8 @@ function can_manage_user(array $caller, array $target): bool
 route('GET', '/users', function () {
     $caller = require_user_admin();
     $managed = managed_dept_ids($caller);
+    // 부서 관리 사용 허가를 받았지만 아직 한 번도 들어오지 않은 사람도 줄을 만들어 '부서 배정 대기'로 올린다.
+    foreach (dm_ra_unlisted() as $a) dm_user_row($a);
     // 통합 로그인에서 온 사람만 (연결 전의 옛 줄·체험 계정은 빼고)
     $users = rows('SELECT * FROM ' . t('users') . ' WHERE account_id IS NOT NULL AND is_demo = 0 ORDER BY id');
     $depts = array_column(rows('SELECT id, name FROM ' . t('departments')), 'name', 'id');

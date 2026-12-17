@@ -137,6 +137,24 @@ function ra(): RajuAuthClient
     return $c ??= new RajuAuthClient(db(), ['app' => DM_RA_APP, 'prefix' => ra_settings()['prefix'], 'auth_url' => ra_settings()['url']]);
 }
 
+/**
+ * raju-auth 에서 부서 관리 사용 허가를 받았지만 부서 사용자 줄(dm_users)이 아직 없는 계정들.
+ * 한 번도 들어오지 않았어도 사용자 목록에 올려 부서를 정할 수 있게 한다. 체험·정지 계정은 뺀다.
+ * @return list<array<string, mixed>> ra()->account() 의 요약
+ */
+function dm_ra_unlisted(): array
+{
+    $au = ra_settings()['prefix'];
+    $ids = db()->query("SELECT a.id FROM `{$au}accounts` a WHERE a.status = 'active' AND COALESCE(a.is_demo, 0) = 0
+        AND NOT EXISTS (SELECT 1 FROM " . t('users') . ' u WHERE u.account_id = a.id) ORDER BY a.id')->fetchAll(PDO::FETCH_COLUMN);
+    $out = [];
+    foreach ($ids as $id) {
+        $a = ra()->account((int)$id);
+        if ($a && $a['can_use'] && !$a['is_demo']) $out[] = $a;
+    }
+    return $out;
+}
+
 /** 부서 관리 화면의 첫 주소 (예: /dm/) */
 function dm_app_home(): string
 {
