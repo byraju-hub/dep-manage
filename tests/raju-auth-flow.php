@@ -3,7 +3,7 @@
 //   php tests/raju-auth-flow.php
 // 필요한 것: raju-auth 저장소(기본 ../raju-auth, RAJU_AUTH_DIR), MariaDB, DB 접속 파일(AU_TEST_DB_CNF, 기본 ../raju-auth/tests/env/db.cnf 의 [client])
 // 하는 일:
-//   A. 업그레이드: 지금 버전(main) 부서 관리를 설치해 사용자·역할을 만들고 백업을 받음 → raju-auth → 새 부서 관리 →
+//   A. 업그레이드: 옛 버전(통합 로그인 전, DM_OLD_REF) 부서 관리를 설치해 사용자·역할을 만들고 백업을 받음 → raju-auth → 새 부서 관리 →
 //      같은 비밀번호로 들어가고 역할이 그대로인지, 아이디만 같은 다른 사람은 따로 만드는지, 초대 링크, 옛 백업 복원
 //   B. 새로 설치: raju-auth → 부서 관리 → 교회 관리자 입장, 체험 계정
 declare(strict_types=1);
@@ -12,9 +12,10 @@ $DM = dirname(__DIR__);
 $RA = realpath(getenv('RAJU_AUTH_DIR') ?: $DM . '/../raju-auth');
 $ENV = __DIR__ . '/env/ra';
 $WWW = $ENV . '/www';
-$PORT = 8099;
+$PORT = (int)(getenv('DM_TEST_PORT') ?: 8099);
 $BASE = "http://127.0.0.1:$PORT";
 $DBNAME = 'dmratest';
+const DM_OLD_REF = '5e77839'; // 0.1.2: raju-auth 로 바꾸기 바로 전 커밋
 
 $cnfFile = getenv('AU_TEST_DB_CNF') ?: $RA . '/tests/env/db.cnf';
 if (!$RA || !is_file($cnfFile)) exit("raju-auth 저장소나 DB 접속 파일을 찾지 못했습니다. ($cnfFile)\n");
@@ -72,10 +73,10 @@ function old_server(string $repo, string $name): string
     $old = "$ENV/old-$name";
     rrmdir($old);
     @mkdir($old, 0777, true);
-    exec('git -C ' . escapeshellarg($repo) . ' archive --format=zip -o ' . escapeshellarg("$old/main.zip") . ' main server', $o, $rc);
+    exec('git -C ' . escapeshellarg($repo) . ' archive --format=zip -o ' . escapeshellarg("$old/main.zip") . ' ' . DM_OLD_REF . ' server', $o, $rc);
     $zip = new ZipArchive();
     if ($rc === 0 && $zip->open("$old/main.zip") === true) { $zip->extractTo($old); $zip->close(); }
-    if (!is_dir("$old/server/api")) exit("지금 버전(main)의 $name 파일을 꺼내지 못했습니다.\n");
+    if (!is_dir("$old/server/api")) exit("옛 버전(" . DM_OLD_REF . ")의 $name 파일을 꺼내지 못했습니다.\n");
     return "$old/server";
 }
 
@@ -182,9 +183,10 @@ final class Browser
 }
 function install_raju(bool $import): array
 {
-    global $db, $DBNAME;
+    global $db, $DBNAME, $WWW;
     $I = new Browser();
-    $I->submit('/auth/install/', '/auth/install/', ['act' => 'check']);
+    $I->get('/auth/install/'); // 처음 열면 설치 확인 코드 파일이 생긴다
+    $I->submit('/auth/install/', '/auth/install/', ['act' => 'check', 'code' => trim((string)@file_get_contents($WWW . '/auth/data/install-code.txt'))]);
     $I->submit('/auth/install/', '/auth/install/', ['act' => 'db', 'host' => $db['host'] . ':' . $db['port'], 'name' => $DBNAME, 'user' => $db['user'], 'pass' => $db['pass'], 'prefix' => 'au_']);
     return $I->submit('/auth/install/', '/auth/install/', $import
         ? ['act' => 'install', 'mode' => 'import', 'site' => '시험교회']
@@ -286,7 +288,7 @@ ok($r2['status'] === 200, '교회 관리자는 어느 부서든', $r2['raw']);
 ok(array_column($T->api('dm', 'GET', '/invites')['d'] ?? [], 'deptId') === [$d1], '부서 관리자에게는 자기 부서 초대만 보임');
 ok($T->api('dm', 'DELETE', '/invites/' . $r2['d']['id'])['status'] === 404 && $A->api('dm', 'DELETE', '/invites/' . $r2['d']['id'])['status'] === 200, '남의 부서 초대는 못 거둠');
 $N = new Browser();
-$res = $N->follow($N->submit($link, $link, ['act' => 'signup', 'login_id' => 'newteacher', 'name' => '새교사', 'password' => 'newteacher-pass', 'password2' => 'newteacher-pass']));
+$res = $N->follow($N->submit($link, $link, ['act' => 'signup', 'agree' => '1', 'login_id' => 'newteacher', 'name' => '새교사', 'password' => 'newteacher-pass', 'password2' => 'newteacher-pass']));
 $r = $N->api('dm', 'GET', '/auth/me');
 ok(($r['d']['user']['roleLabel'] ?? '') === '부서 교사' && ($r['d']['memberships'][0]['deptId'] ?? 0) === $d1, '초대 링크로 가입 → 부서·역할이 바로 적용', $r['raw'] . $res['body']);
 $users = array_column($T->api('dm', 'GET', '/users')['d'] ?? [], null, 'loginId');
